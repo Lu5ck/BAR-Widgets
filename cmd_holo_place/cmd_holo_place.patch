@@ -1,0 +1,314 @@
+diff --git a/cmd_holo_place.lua b/cmd_holo_place.lua
+index e2cacab..71cb0ed 100644
+--- a/cmd_holo_place.lua
++++ b/cmd_holo_place.lua
+@@ -1,35 +1,38 @@
++-- Original by manshanko, modified by timuela to add more options
++-- Lu5ck optimized the codes and changed from "force nano to assist" to "start next queue when nano assist"
++
+ function widget:GetInfo()
+     return {
+         name    = "Holo Place",
+-        desc    = "Start next building while nearby nano turrets are free",
+-        author  = "manshanko",
+-        date    = "2025-04-14",
+-        home    = "https://github.com/manshanko/bar-widgets",
++        desc    = "Start next queue if any when assisted by nano",
++        author  = "manshanko, timuela, Lu5ck",
++        date    = "2026-06-12",
+         layer   = 2,
++        enabled = false,
+         handler = true,
+     }
+ end
+ 
+-if Spring.GetSpectatingState() then return end
++-- The game runs at synchronized rate of 30 frames per second
++-- The widget will check for build assist every X frames as configured here
++-- If you want it to be more responsive, you can put a lower value
++-- It might reduce performance, especially so if you are using old cpu
++local rateLimit = 10
+ 
+-local echo = Spring.Echo
+-local i18n = Spring.I18N
++-- BAR renamed Spring.I18N to BAR.I18N (Aug 2026) without keeping the old name; use whichever exists
++local i18n = (BAR and BAR.I18N) or Spring.I18N
+ local GetSelectedUnits = Spring.GetSelectedUnits
+-local GetUnitBuildeeRadius = Spring.GetUnitBuildeeRadius
+-local GetUnitCommandCount = Spring.GetUnitCommandCount
+ local GetUnitDefID = Spring.GetUnitDefID
+ local GetUnitIsBeingBuilt = Spring.GetUnitIsBeingBuilt
+ local GetUnitIsBuilding = Spring.GetUnitIsBuilding
+-local GetUnitCommands = Spring.GetUnitCommands
++local GetUnitCommandCount = Spring.GetUnitCommandCount
+ local GetUnitCurrentCommand = Spring.GetUnitCurrentCommand
+ local GetUnitPosition = Spring.GetUnitPosition
+ local GetUnitSeparation = Spring.GetUnitSeparation
+ local GetUnitsInCylinder = Spring.GetUnitsInCylinder
+ local GiveOrderToUnit = Spring.GiveOrderToUnit
+ local UnitDefs = UnitDefs
+-local CMD_REPAIR = CMD.REPAIR
+ local CMD_REMOVE = CMD.REMOVE
+-local CMD_FIGHT = CMD.FIGHT
+ 
+ local CMD_HOLO_PLACE = 28339
+ local CMD_HOLO_PLACE_DESCRIPTION = {
+@@ -38,24 +41,42 @@ local CMD_HOLO_PLACE_DESCRIPTION = {
+     name = "Holo Place",
+     cursor = nil,
+     action = "holo_place",
+-    params = { 0, "holo_place_off", "holo_place_on" }
++    params = { 0, "holo_place_off", "holo_place_ins", "holo_place_30", "holo_place_60", "holo_place_90" }
+ }
+-
+-i18n.set("en.ui.orderMenu." .. CMD_HOLO_PLACE_DESCRIPTION.params[2], "Holo Place")
+-i18n.set("en.ui.orderMenu." .. CMD_HOLO_PLACE_DESCRIPTION.params[3], "Holo Place")
+-i18n.set("en.ui.orderMenu." .. CMD_HOLO_PLACE_DESCRIPTION.action .. "_tooltip", "Start next building while nearby nano turrets are free")
++local HOLO_THRESHOLDS = {
++    [0] = 1,   -- off
++    [1] = 0,     -- instant
++    [2] = 0.3,   -- 30%
++    [3] = 0.6,   -- 60%
++    [4] = 0.9,   -- 90%
++  }
++
++-- The order menu (gui_ordermenu.lua) looks up command text by key; a key that isn't found is
++-- displayed as the raw key name:
++--   <prefix><state param>        -> button label for each mode of an ICON_MODE command
++--   <prefix><action>_tooltip     -> tooltip shown on hover
++-- BAR changed the prefix from "ui.orderMenu." to "commands." (Sept 2026), so register both.
++-- Write a percent sign as %%: BAR before July 2026 crashes on a single % in translated text.
++for _, prefix in ipairs({ "en.commands.", "en.ui.orderMenu." }) do
++    i18n.set(prefix .. CMD_HOLO_PLACE_DESCRIPTION.params[2], "Holo Place off")
++    i18n.set(prefix .. CMD_HOLO_PLACE_DESCRIPTION.params[3], "Holo Place Ins")
++    i18n.set(prefix .. CMD_HOLO_PLACE_DESCRIPTION.params[4], "Holo Place 30%%")
++    i18n.set(prefix .. CMD_HOLO_PLACE_DESCRIPTION.params[5], "Holo Place 60%%")
++    i18n.set(prefix .. CMD_HOLO_PLACE_DESCRIPTION.params[6], "Holo Place 90%%")
++    i18n.set(prefix .. CMD_HOLO_PLACE_DESCRIPTION.action .. "_tooltip", "Start next queue if any when assisted")
++end
+ 
+ local BUILDER_DEFS = {}
+ local NANO_DEFS = {}
+-local BT_DEFS = {}
+ local MAX_DISTANCE = 0
+ local HOLO_PLACERS = {}
+ 
++-- Compile the list of builder type and nano type
++-- Get highest possible nano build range
+ for unit_def_id, unit_def in pairs(UnitDefs) do
+-    BT_DEFS[unit_def_id] = unit_def.buildTime
+     if unit_def.isBuilder and not unit_def.isFactory then
+         if #unit_def.buildOptions > 0 then
+-            BUILDER_DEFS[unit_def_id] = unit_def.buildSpeed
++            BUILDER_DEFS[unit_def_id] = unit_def.name
+         end
+         if not unit_def.canMove then
+             NANO_DEFS[unit_def_id] = unit_def.buildDistance
+@@ -66,131 +87,106 @@ for unit_def_id, unit_def in pairs(UnitDefs) do
+     end
+ end
+ 
+-local function ntNearUnit(target_unit_id, callback)
+-    local buildee_radius = GetUnitBuildeeRadius(target_unit_id) - 1
+-    local x, y, z = GetUnitPosition(target_unit_id)
+-    local units_near = GetUnitsInCylinder(x, z, MAX_DISTANCE + buildee_radius, -2)
+-    for i=1, #units_near do
+-        local id = units_near[i]
+-        if not GetUnitIsBeingBuilt(id) then
+-            local dist = NANO_DEFS[GetUnitDefID(id)]
+-            if dist ~= nil and target_unit_id ~= id then
+-                if dist > GetUnitSeparation(target_unit_id, id, true, true) then
+-                    if callback(id) then
+-                        return
+-                    end
+-                end
++local function ntNearUnit(target_unit_id)
++    local pos = {GetUnitPosition(target_unit_id)}
++    local units_near = GetUnitsInCylinder(pos[1], pos[3], MAX_DISTANCE, -2)
++    local unit_ids = {}
++    for _, id in ipairs(units_near) do
++        local dist = NANO_DEFS[GetUnitDefID(id)]
++        if dist ~= nil and target_unit_id ~= id then
++            if dist > GetUnitSeparation(target_unit_id, id, true) then
++                unit_ids[#unit_ids + 1] = id
+             end
+         end
+     end
++    return unit_ids
+ end
+ 
+-local function checkUnits(update)
+-    local builders = {}
+-    local has_holo_place = false
++local function removeUnit(unit_id)
++    if HOLO_PLACERS[unit_id] then
++        HOLO_PLACERS[unit_id] = nil
++    end
++end
++
++function widget:UnitDestroyed(unitID)
++	removeUnit(unitID)
++end
++
++function widget:UnitTaken(unitID, unitDefID, oldTeamID, newTeam)
++	removeUnit(unitID)
++end
+ 
++-- Fired when drawing the command GUI
++function widget:CommandsChanged()
+     local ids = GetSelectedUnits()
++    local highestMode = 0
++    local added = false
+     for i=1, #ids do
+-        local unit_id = ids[i]
+-        local def_id = GetUnitDefID(unit_id)
+-
++        local def_id = GetUnitDefID(ids[i])
+         if BUILDER_DEFS[def_id] then
++            if not added then
++                local cmds = widgetHandler.customCommands
++                cmds[#cmds + 1] = CMD_HOLO_PLACE_DESCRIPTION
++                added = true
++            end
+             if HOLO_PLACERS[ids[i]] then
+-                has_holo_place = true
++                if HOLO_PLACERS[ids[i]].params > highestMode then
++                    highestMode = HOLO_PLACERS[ids[i]].params
++                end
+             end
+-
+-            builders[#builders + 1] = unit_id
++            -- Show the highest mode when multiple selected
++            CMD_HOLO_PLACE_DESCRIPTION.params[1] = highestMode
+         end
+     end
++end
+ 
+-    if #builders > 0 then
+-        if update then
+-            if has_holo_place then
+-                for i=1, #builders do
+-                    HOLO_PLACERS[builders[i]] = nil
+-                end
+-                has_holo_place = false
++-- Fired when command pressed
++function widget:CommandNotify(cmd_id, cmd_params, cmd_options)
++    if cmd_id == CMD_HOLO_PLACE then
++        CMD_HOLO_PLACE_DESCRIPTION.params[1] = cmd_params[1]
++
++        -- Track the builders
++        local ids = GetSelectedUnits()
++        for i=1, #ids do
++            if cmd_params[1] == 0 then
++                removeUnit(ids[i])
+             else
+-                for i=1, #builders do
+-                    HOLO_PLACERS[builders[i]] = HOLO_PLACERS[builders[i]] or {}
++                local def_id = GetUnitDefID(ids[i])
++                if BUILDER_DEFS[def_id] then
++                    HOLO_PLACERS[ids[i]] = {params = cmd_params[1]}
+                 end
+-                has_holo_place = true
+             end
+         end
+-
+-        if has_holo_place then
+-            CMD_HOLO_PLACE_DESCRIPTION.params[1] = 1
+-        else
+-            CMD_HOLO_PLACE_DESCRIPTION.params[1] = 0
+-        end
+-
+         return true
+     end
+ end
+ 
+-local function handleHoloPlace()
+-    checkUnits(true)
+-end
+-
+-function widget:MetaUnitRemoved(unit_id)
+-    HOLO_PLACERS[unit_id] = nil
+-end
+-
+-function widget:CommandsChanged()
+-    if checkUnits(false) then
+-        local cmds = widgetHandler.customCommands
+-        cmds[#cmds + 1] = CMD_HOLO_PLACE_DESCRIPTION
+-    end
+-end
+-
+-function widget:CommandNotify(cmd_id, cmd_params, cmd_options)
+-    if cmd_id == CMD_HOLO_PLACE then
+-        checkUnits(true)
+-        return true
++function widget:GameFrame(f)
++    -- Apparently 30 frames per second, we check every X frames
++    if not (f % rateLimit == 0) then
++        return
+     end
+-end
+-
+-function widget:GameFrame()
+-    for unit_id, builder in pairs(HOLO_PLACERS) do
+-        local target_id = GetUnitIsBuilding(unit_id)
+-        if builder.nt_id and target_id == builder.building_id then
+-            local building_id = GetUnitIsBuilding(builder.nt_id)
+-            local num_cmds = GetUnitCommands(builder.nt_id, 0)
+-            if building_id == builder.building_id and num_cmds == 1 then
+-                builder.nt_id = false
+-                GiveOrderToUnit(unit_id, CMD_REMOVE, builder.cmd_tag, 0)
+-            elseif builder.tick > 30 then
+-                builder.nt_id = false
+-                builder.building_id = false
+-            else
+-                builder.tick = builder.tick + 1
+-            end
+-        elseif target_id and target_id ~= builder.building_id then
+-            -- find nearby nano to pin holo
+-
+-            ntNearUnit(target_id, function(nt_id)
+-                local cmds = GetUnitCommands(nt_id, 2)
+-
+-                if (cmds[2] and cmds[2].id == CMD_FIGHT)
+-                    or (cmds[1] and cmds[1].id == CMD_FIGHT)
+-                then
+-                    local _, _, tag = GetUnitCurrentCommand(unit_id)
+-                    builder.nt_id = nt_id
+-                    builder.tick = 0
+-                    builder.building_id = target_id
+-                    builder.cmd_tag = tag
+-                    GiveOrderToUnit(nt_id, CMD_REPAIR, target_id, 0)
+-                    return true
++    for builder_id, builder in pairs(HOLO_PLACERS) do
++        local targetID = GetUnitIsBuilding(builder_id)
++        if targetID then
++            local cmdCounts = GetUnitCommandCount(builder_id)
++            if cmdCounts > 1 then -- If is the only command in queue, keep building else check progress
++                local _, buildProcess = GetUnitIsBeingBuilt(targetID)
++                if buildProcess >= HOLO_THRESHOLDS[builder.params] then
++                    local nt_ids = ntNearUnit(targetID)
++                    for i=1, #nt_ids do -- Check if any nano assisting
++                        local nt_id = nt_ids[i]
++                        local nt_targetID = GetUnitIsBuilding(nt_id)
++                        if nt_targetID then
++                            if nt_targetID == targetID and nt_id ~= builder_id then
++                                local _, _, cmd_tag = GetUnitCurrentCommand(builder_id)
++                                GiveOrderToUnit(builder_id, CMD_REMOVE, cmd_tag, 0)
++                                break
++                            end
++                        end
++                    end
+                 end
+-            end)
++            end
+         end
+     end
+ end
+-
+-function widget:Initialize()
+-    widgetHandler.actionHandler:AddAction(self, "holo_place", handleHoloPlace, nil, "p")
+-end
+-
+-function widget:Shutdown()
+-    widgetHandler.actionHandler:RemoveAction(self, "holo_place", "p")
+-end

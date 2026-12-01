@@ -1,0 +1,32 @@
+diff --git a/cmd_reclaim_selected.lua b/cmd_reclaim_selected.lua
+index ab80bc5..7834b57 100644
+--- a/cmd_reclaim_selected.lua
++++ b/cmd_reclaim_selected.lua
+@@ -18,7 +18,8 @@ local CONFIG = {
+ if Spring.GetSpectatingState() then return end
+ 
+ local echo = Spring.Echo
+-local i18n = Spring.I18N
++-- BAR renamed Spring.I18N to BAR.I18N (Aug 2026) without keeping the old name; use whichever exists
++local i18n = (BAR and BAR.I18N) or Spring.I18N
+ local GetSelectedUnits = Spring.GetSelectedUnits
+ local GetUnitCommandCount = Spring.GetUnitCommandCount
+ local GetUnitDefID = Spring.GetUnitDefID
+@@ -42,8 +43,15 @@ local CMD_RECLAIM_SELECTED_DESCRIPTION = {
+     action = "reclaim_selected",
+ }
+ 
+-i18n.set("en.ui.orderMenu." .. CMD_RECLAIM_SELECTED_DESCRIPTION.action, "Reclaim Selected")
+-i18n.set("en.ui.orderMenu." .. CMD_RECLAIM_SELECTED_DESCRIPTION.action .. "_tooltip", "Reclaim selected units")
++-- The order menu (gui_ordermenu.lua) looks up command text by key; a key that isn't found is
++-- displayed as the raw key name:
++--   <prefix><action>             -> button label
++--   <prefix><action>_tooltip     -> tooltip shown on hover
++-- BAR changed the prefix from "ui.orderMenu." to "commands." (Sept 2026), so register both.
++for _, prefix in ipairs({ "en.commands.", "en.ui.orderMenu." }) do
++    i18n.set(prefix .. CMD_RECLAIM_SELECTED_DESCRIPTION.action, "Reclaim Selected")
++    i18n.set(prefix .. CMD_RECLAIM_SELECTED_DESCRIPTION.action .. "_tooltip", "Reclaim selected units")
++end
+ 
+ local NANO_DEFS = {}
+ local MAX_DISTANCE = 0
