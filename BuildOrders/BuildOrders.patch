@@ -1,0 +1,38 @@
+diff --git a/BuildOrders/BuildOrders.lua b/BuildOrders/BuildOrders.lua
+index e339b5a..e62e107 100644
+--- a/BuildOrders/BuildOrders.lua
++++ b/BuildOrders/BuildOrders.lua
+@@ -276,6 +276,7 @@ local GetLocalTeamID       = Spring.GetLocalTeamID
+ local SpEcho                 = Spring.Echo
+ local GetUnitSeparation    = Spring.GetUnitSeparation
+ local GetUnitHealth        = Spring.GetUnitHealth
++local GetUnitIsBuilding    = Spring.GetUnitIsBuilding
+ local CMD_INSERT           = CMD.INSERT
+ local CIRCLE_SEGMENTS = 12
+ local circleOffsets 
+@@ -739,6 +740,16 @@ local function nanosNearTarget(targetUnitID)
+   return nanos
+ end
+ 
++-- Holo Place moves on only once a nano is building the current job too, so it is not left half built
++local function isAssistedByNano(targetUnitID, builderID)
++  for _, nanoID in ipairs(nanosNearTarget(targetUnitID)) do
++    if nanoID ~= builderID and GetUnitIsBuilding(nanoID) == targetUnitID then
++      return true
++    end
++  end
++  return false
++end
++
+ local INSERT_OPT = { "alt" }
+ local REC_PARAMS = {0, CMD.RECLAIM, CMD.OPT_SHIFT, 0} -- reuse/copy as needed
+ 
+@@ -1628,7 +1639,7 @@ local function updateWorker(unitid, entry)
+   --worker might yolo its jobzb
+   if entry.currentjob and entry.currentjob ~= -1 then
+     local _, _, _, _, buildProgress = GetUnitHealth(entry.currentjob)
+-    if buildProgress and buildProgress >= entry.yoloplace then
++    if buildProgress and buildProgress >= entry.yoloplace and isAssistedByNano(entry.currentjob, unitid) then
+       table.remove(entry.queue, 1)   -- drop the queue element, and yolo the next building
+       entry.currentjob = nil
+       --Echo("Unit "..unitid.." yoloing its way to progress!")
