@@ -164,7 +164,7 @@ for udefID, def in ipairs(UnitDefs) do
 end
 
 local function EcoValueDef(unitDef)
-	if (unitDef.canMove and not (unitDef.customParams and unitDef.customParams.iscommander)) or isObject[unitDef.name] then
+	if (unitDef.canMove and not (unitDef.customParams and unitDef.customParams.iscommander)) or isObject[unitDef.id] then
 		return 0
 	end
 
